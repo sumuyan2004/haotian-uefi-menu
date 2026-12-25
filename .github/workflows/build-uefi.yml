@@ -1,0 +1,116 @@
+name: Build haotian UEFI Boot Menu
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "Build target (RELEASE recommended for more FVMAIN free space)"
+        type: choice
+        default: RELEASE
+        options:
+          - RELEASE
+          - DEBUG
+      force_menu:
+        description: "Enter BootManagerMenuApp directly on boot (no need to hold Volume+)"
+        type: boolean
+        default: true
+      menu_on_no_os:
+        description: "Return to BootManagerMenuApp when no OS is found (instead of shutting down)"
+        type: boolean
+        default: true
+      usb_host_only:
+        description: "Drop UsbfnDwc3Dxe when testing USB Host / external drive boot"
+        type: boolean
+        default: false
+      keep_trace:
+        description: "Keep UefiTraceDxe (writes diagnostic .txt logs to first writable FAT volume)"
+        type: boolean
+        default: false
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build-uefi.yml"
+      - "scripts/prepare_haotian.py"
+
+env:
+  CI_BUILD: "true"
+  UEFI_REPO: https://github.com/7Night-kqx/uefi-dada.git
+  HAOTIAN_REF_REPO: https://github.com/qqraise/haotian-ios26-port.git
+  HAOTIAN_REF_BRANCH: work/ios26-stabilize
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Clone uefi-dada (with submodules) and haotian reference files
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 --recurse-submodules "$UEFI_REPO" work/uefi
+          git clone --depth 1 --filter=blob:none --sparse -b "$HAOTIAN_REF_BRANCH" "$HAOTIAN_REF_REPO" work/haotian-ref
+          git -C work/haotian-ref sparse-checkout set \
+            haotian.dtb \
+            haotian-port/MemoryMapLib.c \
+            haotian-port/MemoryMapLib.inf \
+            haotian-port/haotian.dec \
+            haotian-port/haotian.toml \
+            haotian-port/UefiTraceDxe
+
+      - name: Prepare haotianPkg and boot menu patches
+        env:
+          BUILD_MODE: ${{ inputs.build_mode || 'RELEASE' }}
+          FORCE_MENU: ${{ inputs.force_menu != false && 'true' || 'false' }}
+          MENU_ON_NO_OS: ${{ inputs.menu_on_no_os != false && 'true' || 'false' }}
+          USB_HOST_ONLY: ${{ inputs.usb_host_only == true && 'true' || 'false' }}
+          KEEP_TRACE: ${{ inputs.keep_trace == true && 'true' || 'false' }}
+        run: |
+          set -euxo pipefail
+          ARGS=(
+            --uefi-root work/uefi
+            --haotian-ref work/haotian-ref
+            --build-mode "$BUILD_MODE"
+          )
+          if [ "$FORCE_MENU" = "true" ]; then ARGS+=(--force-menu); fi
+          if [ "$MENU_ON_NO_OS" = "true" ]; then ARGS+=(--menu-on-no-os); fi
+          if [ "$USB_HOST_ONLY" = "true" ]; then ARGS+=(--usb-host-only); fi
+          if [ "$KEEP_TRACE" = "true" ]; then ARGS+=(--keep-trace); fi
+          python3 scripts/prepare_haotian.py "${ARGS[@]}"
+
+      - name: Install dependencies (same as uefi-dada active_devices.yml)
+        working-directory: work/uefi
+        run: |
+          set -euxo pipefail
+          bash ./setup_env.sh -p apt
+
+      - name: Build haotian UEFI image
+        working-directory: work/uefi
+        env:
+          BUILD_MODE: ${{ inputs.build_mode || 'RELEASE' }}
+        run: |
+          set -euxo pipefail
+          python3 build_uefi.py -d haotian -r "$BUILD_MODE" -c
+
+      - name: Collect artifacts and checksums
+        env:
+          BUILD_MODE: ${{ inputs.build_mode || 'RELEASE' }}
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          cp work/uefi/Mu-haotian.img out/Mu-haotian-menu.img
+          if [ -f "work/uefi/Build/haotianPkg/${BUILD_MODE}_CLANGPDB/BUILD_REPORT.TXT" ]; then
+            cp "work/uefi/Build/haotianPkg/${BUILD_MODE}_CLANGPDB/BUILD_REPORT.TXT" out/BUILD_REPORT.TXT
+          fi
+          (cd out && sha256sum Mu-haotian-menu.img > SHA256SUMS)
+          ls -lh out/
+          cat out/SHA256SUMS
+
+      - name: Upload UEFI menu image
+        uses: actions/upload-artifact@v4
+        with:
+          name: haotian-uefi-menu-${{ inputs.build_mode || 'RELEASE' }}
+          path: out/
+          compression-level: 9
