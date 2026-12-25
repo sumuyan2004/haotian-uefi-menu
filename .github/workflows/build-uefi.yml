@@ -50,16 +50,8 @@ jobs:
       - name: Clone uefi-dada (with submodules) and haotian reference files
         run: |
           set -euxo pipefail
-          git clone --depth 1 --recurse-submodules "$UEFI_REPO" work/uefi
-          git clone --depth 1 --filter=blob:none --sparse -b "$HAOTIAN_REF_BRANCH" "$HAOTIAN_REF_REPO" work/haotian-ref
-          git -C work/haotian-ref sparse-checkout set \
-            haotian.dtb \
-            haotian-port/MemoryMapLib.c \
-            haotian-port/MemoryMapLib.inf \
-            haotian-port/haotian.dec \
-            haotian-port/haotian.toml \
-            haotian-port/UefiTraceDxe
-
+                    git clone --depth 1 --recurse-submodules "$UEFI_REPO" work/uefi
+          git clone --depth 1 -b "$HAOTIAN_REF_BRANCH" "$HAOTIAN_REF_REPO" work/haotian-ref
       - name: Prepare haotianPkg and boot menu patches
         env:
           BUILD_MODE: ${{ inputs.build_mode || 'RELEASE' }}
